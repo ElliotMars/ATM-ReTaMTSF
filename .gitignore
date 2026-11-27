@@ -7438,3 +7438,8 @@ _pydeps/six-1.17.0.dist-info/WHEEL
 /artifacts/pivot_stage3/
 /pivot_stage3/__pycache__/
 /tests/pivot_stage3/__pycache__/
+
+# Stage 3.1 experiment outputs and caches.
+/artifacts/pivot_stage3_1/
+/pivot_stage3_1/__pycache__/
+/tests/pivot_stage3_1/__pycache__/
