@@ -1,0 +1,5 @@
+# Installed only under dataset/PIVOT/stage2_v3/runtime; existing environment unchanged.
+onnxruntime==1.20.1
+flatbuffers==24.3.25
+coloredlogs==15.0.1
+humanfriendly==10.0

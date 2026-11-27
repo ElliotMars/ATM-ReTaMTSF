@@ -1,365 +1,577 @@
-# PIVOT Stage 2 v2 — Jena 时区判定与真实 GFS 多模态实验
+# PIVOT Stage 2 v3 — CAISO 时区溯源与 NWS 真实多模态实验
 
-你是一名熟悉时间序列预测、气象数据、历史预测档案、时区处理、信息检索及 PyTorch 的高级科研工程师。
+你是一名熟悉多变量时间序列预测、CAISO 电力市场数据、NWS 历史气象公告、时区与夏令时处理、数据溯源、信息检索及 PyTorch 的高级科研工程师。
 
-仓库：`ElliotMars/ATM-ReTaMTSF`
+仓库：`/opt/data/private/ATM-ReTaMTSF`
 
-研究项目：PIVOT
+项目：PIVOT / Retrieval-Based Text-Augmented Multivariate Time Series Forecasting
 
-本任务只针对 **Jena Atmospheric Physics + GFS 多模态实验**。
+## 核心任务
 
-现有 Stage 2 v1 已经完成 Jena 21 通道数值数据准备、模型、训练器和基线，但由于 Jena 时间戳缺少显式时区、GDEX 子集访问受限，关闭了 Jena 多模态实验。
+当前项目已完成：
 
-**本轮要求解决这两个问题，交付真实可运行的 Jena 数值+文本实验，而不是再次停留在可行性报告。**
+- Stage 2 v1：StockNet + Twitter 多模态管线。
+- Stage 2 v2：Jena + 历史 GFS 多模态管线。
+- CAISO：已有 20 通道数值 N2 数据及部分真实 NWS AFD 文本，但因为原始数值时间戳缺少明确时区证据，Stage 2 v1 关闭了 CAISO 多模态实验。
 
-允许自动联网、检查原始数据、下载历史 GFS 预测、编写和执行代码、安装依赖、预处理、生成 embedding、运行单元测试和少量真实样本 smoke test。
+本轮需要解决 CAISO 的实际时间语义，并完成 CAISO+NWS 多模态实验。
 
-禁止自动进行正式主实验或多随机种子训练。
+**最终目标：确定 CAISO 数值时间戳最可能的物理时区，按照该时区构建真实 NWS 历史文本增强的 CAISO 预测数据集，完成数据获取、Embedding、Dataset、模型适配、基线、消融配置和真实样本验收。**
 
-保留 Stage 2 v1 的数据和代码，所有新产物写入独立 v2 路径。
+正式主实验和消融训练仍由用户手动启动。
 
----
+本轮允许自动访问公开数据源、运行 Shell/Python、安装必要依赖、下载、预处理、修改代码、执行测试及单批次 Smoke Test。
 
-## 一、确定 Jena 原始时间戳最可能的时区
+不要覆盖既有 Stage 2 v1/v2 的数据、模型结果或验收记录。新产物写入独立的 `stage2_v3` 和 `pivot_stage2_v3` 路径。
 
-### 1.1 待比较假设
-
-明确比较以下三种情况：
-
-- H1：固定 CET/MEZ，即 UTC+1，全年不使用 DST。
-- H2：Europe/Berlin，即冬季 UTC+1、夏季 UTC+2。
-- H3：UTC。
-
-**初始优先假设是 H1：固定 CET/MEZ（UTC+1），但不能将其直接宣布为事实。**
-
-请利用原始数据和来源文档选择证据支持最强的假设，而不是根据模型预测性能选择时区。
-
-### 1.2 调查来源
-
-首先检查本地：
-
-- `dataset/Fidel-TS/raw/Jena_Atmospheric_Physics/`
-- 原始数据文件及其 Manifest。
-- `README.md`。
-- `static_info.json`、`id_info.json`。
-- 原始处理和下采样脚本。
-- Stage 1.5 N2 时间戳处理与连续性规则。
-- Stage 2 v1 `prepare.py` 与 `data.py`。
-
-然后核对公开来源：
-
-1. Fidel-TS 官方 Jena 数据：
-   `https://huggingface.co/datasets/fidel-ts/Jena_Atmospheric_Physics`
-2. Max Planck Jena Beutenberg 气象站：
-   `https://www.bgc-jena.mpg.de/en/servicegroups/fieldexperiements/locations/beutenberg`
-3. 气象站原始数据：
-   `https://weather.bgc-jena.mpg.de/weather_data.html`
-4. 已出现 MEZ 标记的 Max Planck 历史资料：
-   `https://www.bgc-jena.mpg.de/~martin.heimann/LSB/Talk_Winter-Challenge_Heimann.pdf`
-
-注意：其他 Jena 气象站采用 MEZ，并不能证明本数据源采用 MEZ。必须追溯 Fidel-TS 的数值记录实际来自哪座气象站及哪一套原始文件。
-
-### 1.3 自动执行时间戳诊断
-
-从原始数据中检查多个年份，至少覆盖 2019—2025 年。
-
-重点检查：
-
-- 每年三月最后一个星期日及十月最后一个星期日前后的时间戳。
-- 是否存在 DST 切换引起的跳时、重复时刻、时间倒退或缺失。
-- 原始高频数据是否始终保持固定 10 分钟间隔。
-- Fidel-TS 是否在预处理时删除、插值、补齐或重新生成了时间标签。
-- N2 中是否因下采样和缺口修复隐藏了原始 DST 特征。
-- 数据时间与来源提供的日期、UTC 偏移或采集配置是否一致。
-- 固定 CET、Europe/Berlin、UTC 三种解释各自会造成多少时间歧义。
-
-仅凭连续的 10 分钟时间戳不能证明固定 CET，因为数据也可能经过重采样或时间标准化。
-
-可以使用日照周期、气温日变化及其他独立物理信息辅助检查，但不允许通过比较测试集模型 MSE 来选择时区。
-
-### 1.4 最终时区决策
-
-必须生成：
-
-`docs/pivot_stage2_v2/jena_timezone_decision.md`
-
-包括：
-
-1. 三种候选时区。
-2. 原始文件和文档证据。
-3. 各候选的支持与反对证据。
-4. DST 诊断结果。
-5. 最终选择及可信度。
-6. 无法完全验证的假设。
-7. 具体 UTC 转换规则。
-8. 时间戳转换前后的示例。
-
-执行决策规则：
-
-- 若有直接证据支持某一时区，选择该时区。
-- 若无法取得明确文档，但原始采集习惯和数据检验一致支持固定 MEZ，则选择 UTC+1 作为 **conditional working assumption**。
-- 若证据更强地支持 Europe/Berlin 或 UTC，则采用证据更强的解释，不固守 H1。
-- 若仍存在无法消除的歧义，选择证据最强的方案继续实验，同时标注为 conditional，并提供其他两种时区的时间对齐敏感性配置。
-
-**不得因为没有单独的 timezone 字段就直接关闭 Jena 多模态实验。**
-
-同时不能把推断出的时区写成官方已经确认的事实。
+不要只输出可行性报告而不实现代码，也不要反复进行同一来源的可行性调查。
 
 ---
 
-## 二、依据选定时区重建 Jena 的 UTC 时间轴
+## 第一阶段：确定 CAISO 数值时间戳的真实语义
 
-不要修改已验收的 N2 原文件。
+### 1.1 比较三种时区解释
 
-在 Stage 2 v2 中构建新的时间映射：
+候选 H1：UTC。
 
-`original_naive_timestamp → selected_timezone → utc_timestamp`
+候选 H2：America/Los_Angeles，即 Pacific Time，冬季 PST（UTC−8）、夏季 PDT（UTC−7）。
 
-若选择固定 CET：
+候选 H3：固定 PST，即全年 UTC−8，不处理 DST。
 
-- 使用全年固定 UTC+01:00。
-- 不引入德国夏令时调整。
-- 明确使用固定偏移，而不是 `Europe/Berlin`。
-- 对每条原始时间戳统一减去 1 小时。
+初始不预设哪个候选正确。
 
-若选择 Europe/Berlin：
+注意：
 
-- 使用 IANA 时区规则。
-- 正确处理 DST。
-- 遇到 ambiguous/nonexistent 时间必须根据真实来源证据解决。
-- 无法解决的时刻单独标记，不允许静默推断。
+- CAISO Today's Outlook 使用 Pacific Time，不能直接推出 Fidel-TS 文件中的 `Time` 就是 Pacific Time。
+- CAISO OASIS 存在 GMT/UTC 时间字段，也不能据此推断所有 Fidel-TS 记录都使用 UTC。
+- 数据集在 2021 年具有连续 8760 个小时，这是一条时区分析线索，但不是 UTC 的充分证明。
+- 必须检查是否存在上游时区转换、固定时间网格、重采样或补齐。
 
-必须检查转换后的：
+### 1.2 追溯原始数据来源
 
-- 单调性和唯一性。
-- 时间间隔。
-- 数值与 Mask 对应关系。
-- Train/Val/Test 分界。
-- 原生连续段。
-- 预测起点与预测标签的位置。
+检查本地：
 
-保留全部 21 个数值通道和原始 N2 数据值。
+- `dataset/Fidel-TS/raw/California_ISO/`
+- `time_series/all_except_battery.parquet`
+- `raw_data/`
+- `scripts/`
+- `README.md`
+- `static_info_except_battery.json`
+- `id_info*.json`
+- `configs/fidel_ts/sources.json`
+- Stage 1.5 N2 的全部相关预处理代码与数据验收记录。
 
-特别审查 `pivot_stage2/data.py` 中天气数据使用 `origin_position=stop` 的逻辑。
+检查 Fidel-TS 数据源：
 
-定义明确的预测时间：
+`https://huggingface.co/datasets/fidel-ts/California_ISO`
 
-- `history_end_time`：最后一个已完成历史观测的时间。
-- `forecast_origin`：模型真正进行预测的物理时间。
-- `first_target_time`：第一个待预测时间。
+检查 CAISO 官方数据：
 
-默认以最后一个已完成观测的可用时刻为预测起点；若观测值是区间平均或存在报告延迟，必须按数据来源语义调整。
+- Today's Outlook 及其公开历史数据。
+- CAISO OASIS 的时间字段和相关接口文档。
+- 官方关于 UTC、GMT、PST、PDT、Trading Day、Operating Hour、DST 的定义。
 
-禁止简单地把第一个未来目标时间作为外部信息检索截止时间。
+必须追溯：
 
-提供至少 20 个跨季节、跨 DST 边界的映射测试。
+`CAISO 原始来源 → Fidel-TS 原始数据 → 中间处理 → N2 时间标签`
+
+找到实际生成或转换 `Time` 列的代码与字段语义。
+
+不得仅依据 CAISO 的地理位置推断时区。
+
+### 1.3 使用真实数值比对时间偏移
+
+这是本阶段最重要的验证任务。
+
+至少选择以下时期：
+
+- 2024 年 1 月普通工作日。
+- 2024 年 7 月普通工作日。
+- 2024 年春季 DST 切换前后。
+- 2024 年秋季 DST 切换前后。
+- 2021 年相应冬季、夏季样本。
+
+优先获取同一来源的真实历史 CAISO 数值，重点对照：
+
+- Current demand。
+- Day ahead forecast。
+- Hour ahead forecast。
+
+可以增加 SOLAR、WIND 等通道作为辅助验证。
+
+对每个候选时区分别进行 UTC 映射，再与 Fidel-TS 中实际数值进行比对。
+
+必须考虑：
+
+- Source timestamp 指的是区间开始还是区间结束。
+- 分钟、小时聚合与 5 分钟原始采样。
+- 数据单位与精度。
+- 5 分钟到 1 小时的聚合方法。
+- 原始数据是否存在修订。
+- DST 重复小时及不存在的小时。
+- 不同渠道的时间定义可能不同。
+
+比对报告至少包含：
+
+1. 成功匹配的原始数值数量。
+2. 数值匹配率。
+3. 绝对误差与最大误差。
+4. 最优时间偏移及其稳定性。
+5. 冬季、夏季分别的结果。
+6. DST 边界结果。
+7. 反例及无法解释的记录。
+8. 来源 URL、版本与 SHA256。
+
+特别注意：不能单纯根据哪个时间偏移下数值相关系数最高来确认时区；必须结合真实字段定义、来源关系和聚合语义。
+
+### 1.4 检查全部 20 个通道
+
+必须确认以下通道的实际时间语义：
+
+- Biogas CO2
+- Biomass CO2
+- Natural Gas CO2
+- Coal CO2
+- Imports CO2
+- Geothermal CO2
+- Day ahead forecast
+- Hour ahead forecast
+- Current demand
+- SOLAR
+- WIND
+- GEOTHERMAL
+- BIOMASS
+- BIOGAS
+- SMALL HYDRO
+- COAL
+- NUCLEAR
+- NATURAL GAS
+- LARGE HYDRO
+- IMPORTS
+
+不要假设所有通道具有相同的原始发布时间。
+
+尤其检查：
+
+**Day ahead forecast 和 Hour ahead forecast 是历史预测信息，并不一定在其对应有效时刻之前的任意预测起点都已可获得。**
+
+应区分：
+
+- 数值记录所描述的有效时间。
+- 数值记录真正发布或形成的时间。
+- 最终归档值是否经过修订。
+- 可否将其作为实时预测输入。
+
+如果无法证明某些预测类通道的实时可用性，至少提供两个不同设置：
+
+A. Benchmark-Compatible：保留原有 20 通道，明确披露发布时点未验证的风险。
+
+B. Strict Point-in-Time Sensitivity：屏蔽无法证明在预测起点已可用的预测类输入字段，或将其单独隔离为对照实验。
+
+不能把这些历史预测列未经核实就认定为严格实时已知信息。
+
+### 1.5 最终时区决策
+
+输出：
+
+`docs/pivot_stage2_v3/caiso_timezone_decision.md`
+
+需要明确回答：
+
+- 最可能的时区是什么。
+- 三种候选解释各有什么支持证据。
+- Fidel-TS 是否改变过原始时钟。
+- 是否存在混合时区或多来源时间语义。
+- DST 如何处理。
+- 选择方案的可信度。
+- 最终 UTC 转换代码。
+- 不能独立验证的风险。
+
+决策规则：
+
+如果找到直接来源证据，优先采用直接证据。
+
+如果直接元数据缺失，但原始值跨冬季、夏季及 DST 的匹配能够稳定支持某个解释，允许采用该解释作为有证据支持的 Conditional Working Assumption。
+
+如果不同通道确实采用不同物理时间定义，必须分别处理，不能强行使用同一种时区。
+
+不允许使用测试集预测 MSE 来选择时区。
+
+不允许因为缺少显式 timezone 字段就停止多模态实验。
+
+如果仍无法完全确认，选择证据最强且不会将未来文本提前放行的方案，并保留另外两种解释的敏感性实验。
 
 ---
 
-## 三、获取真实的历史 GFS 预测
+## 第二阶段：构建 CAISO 的正确 UTC 时间轴
 
-优先使用 Open-Meteo Previous Model Runs API：
+在独立 v3 目录保留原始 N2 数值与 Mask。
 
-`https://open-meteo.com/en/docs/previous-runs-api`
+按照第一阶段选定的时间解释，生成 UTC 时间戳。
 
-不要继续依赖需要登录的 GDEX 小区域子集。
+明确区分：
 
-### 3.1 默认数据设置
+- `raw_time`
+- `physical_utc_time`
+- `history_end_time`
+- `forecast_origin`
+- `first_target_time`
 
-Jena：
+必须确定 CAISO 数值数据的时间标签对应观测区间开始、区间结束还是瞬时采样。
 
-- 数值通道：21。
-- 输入长度：L=360 小时。
-- 核心预测 Horizon：24、72、168 小时。
-- H=336 仅作为后续可选实验。
+模型只能在最后一个历史观测已经可用后进行预测。
 
-候选划分：
+如果原始时间字段代表区间起点，需要计算对应区间的真实完成时间，再考虑必要的数据可用性延迟。
 
-- Train：2021-04-01 至 2023-12-31。
-- Validation：2024-01-01 至 2024-12-31。
-- Test：2025-01-01 至 2025-06-30。
+严格要求：
 
-日期范围必须依据选定时区转换后的物理时间解释，并在边界处理时保证训练与测试标签不重叠。
+`last_observation_available_at <= forecast_origin < first_target_available_time`
 
-### 3.2 GFS 变量
+不得直接照搬 v1 中天气数据将第一个目标时刻作为 origin 的实现。
 
-首先使用官方历史档案明确支持的：
+修复后的时间轴必须进行：
 
-`temperature_2m_previous_day1` 至 `temperature_2m_previous_day7`
+- 唯一性检查。
+- 单调性检查。
+- DST 检查。
+- 连续性检查。
+- Train/Validation/Test 边界检查。
+- 数值与 Mask 一致性检查。
+- 原生 5 分钟数据与 N2 小时数据对应检查。
 
-这些变量表示针对目标有效时刻、提前约 1—7 天生成的历史预测。
+不要用时区转换修复原始数据本身的缺失、重复或修订问题。
 
-不得假设 2021 年起所有湿度、风速和压力变量也具有相同覆盖。
+---
 
-如果查询证明其他变量在完整实验时期可用，可以增加，但必须另行报告实际覆盖率。
+## 第三阶段：获取真实 NWS 历史文本
 
-API 必须显式指定 GFS 模型，不能默认使用 Best Match 混合预报。
+优先使用 IEM 保存的历史 NWS Area Forecast Discussion（AFD）公告。
 
-API 返回时间优先采用 UTC Unix timestamp，避免固定 UTC 偏移忽略 DST 的问题。
+现有接口：
 
-### 3.3 防止未来信息泄漏
+`https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py`
 
-对于每一个预测起点 t、目标有效时刻 v 和历史预测提前量 k：
+复用并扩展：
 
-`model_reference_time = v - k * 24h`
+`pivot_stage2/weather.py`
 
-这个值只是固定提前量的时间参考，不自动等同于真实逐 Run 发布时间。
+候选办公室：
 
-若没有真实发布时间证据，则使用：
+- AFDMTR：San Francisco Bay Area。
+- AFDSGX：San Diego。
+- AFDLOX：Los Angeles/Oxnard。
+- AFDSTO：Sacramento。
+- AFDHNX：Hanford/Central California。
 
-`assumed_available_at = model_reference_time + conservative_latency`
+每个办公室的实际代码与档案可用性必须通过接口返回值验证，不可凭名称制造公告。
 
-默认使用 12 小时保守延迟，并支持 3/6/12 小时敏感性分析。
+### 3.1 获取范围
+
+尽量覆盖 CAISO 的现有实验时期：
+
+- Train：2018-04 至 2020-12。
+- Validation：2021 年。
+- Test：2022-01 至 2025-02。
+
+如果原始数据连续段或时间转换要求调整边界，记录具体原因，但不要为了提高文本覆盖率删除困难样本。
+
+优先复用已有数据与请求缓存。
+
+正式批量下载前只进行一次有限的真实性验证：
+
+- 选取冬季、夏季及 DST 附近的实际公告。
+- 验证 API 返回。
+- 验证文本解析。
+- 验证发行时间。
+- 验证正文与来源哈希。
+
+随后直接执行覆盖实验时期的分块下载，不再循环撰写来源可行性报告。
+
+使用有界并发、请求限速、请求重试和断点缓存。
+
+出现 401、403、429 或明显服务限制时遵守限制，不绕过访问控制。
+
+### 3.2 NWS 时间权限
+
+记录：
+
+- `issued_at`
+- `assumed_available_at`
+- `received_at`（没有证据则为 null）
+- 发布办公室。
+- 产品 ID。
+- 修订标志。
+- 版本及来源。
+- 原始正文哈希。
+
+默认：
+
+`assumed_available_at = issued_at + 3h`
+
+提供 1h、6h 的敏感性设置。
 
 只有：
 
 `assumed_available_at <= forecast_origin`
 
-的 GFS 预测值才能被使用。
+的公告才允许进入候选集合。
 
-必须检查每个 k 是否具有对应真实归档值，不能根据目标日期自动认为数据存在。
+公告的 WMO 发布时间不能冒充经过验证的历史网络接收时间。
 
-当未来第 7 天的预报在保守延迟假设下无法被当前 origin 使用时，必须 Mask 对应外部预测点，不能使用以后才产生的预报替代。
+禁止使用预测起点之后发布的 NWS 公告。
 
-不能使用未来实际 Jena 温度、ERA5 再分析值或 Historical Weather API 的事后结果生成外部文本。
+### 3.3 文本处理
 
-完整报告每个 Horizon 的合法 GFS 预测覆盖率，分别统计：
+NWS AFD 通常比股票推文长，应避免将整个公告直接截断为 MiniLM 的前 128 tokens 后导致大部分天气信息消失。
 
-- 有合法 GFS 信息的预测起点比例。
-- 目标小时中有合法 GFS 预测值的比例。
-- 无合法 GFS 信息的样本比例。
-- 有效提前量和历史可用性假设。
+建议：
 
----
+1. 保留完整原文。
+2. 保留公告 ID、来源、时间和版本。
+3. 按合理的段落或气象主题划分文本片段。
+4. 去除重复页眉、无意义格式字符。
+5. 不能改变原始气象事实。
+6. 每个片段继承对应公告的合法可用时间。
+7. 生成冻结 MiniLM 的 384 维文本向量。
 
-## 四、构建真正的 GFS 文本数据集
+对同一办公室同一公告的修订版本，按独立版本保存，不能将未来修订内容提前替换旧版本。
 
-从合法历史 GFS 预测值生成固定模板英文文本。
-
-示例模板：
-
-`Historical GFS forecast for Jena: the predicted 2-meter temperature at [valid_time_utc] is [value] °C, using a forecast with [lead_hours]-hour nominal lead time.`
-
-必须记录：
-
-- 预测有效时间。
-- 预测提前量。
-- GFS 模型标识。
-- 地理坐标与网格信息。
-- API 来源。
-- 温度值与单位。
-- 原始响应哈希。
-- 假设的可用时间。
-- 时间权限政策。
-
-不允许通过 LLM 增加源预测值不支持的天气结论。
-
-建立冻结 MiniLM embedding 缓存。
-
-修改现有 Jena 文本检索接口：
-
-- 不再使用 StockNet 的股票收益趋势查询模板。
-- 使用 Jena 历史气温、湿度、压力及对应通道描述构建语义查询。
-- 允许全局天气文本为多个相关通道提供候选。
-- 先进行 As-of 过滤，再做相似度和时间分数计算。
-- 无合法文本时使用 Mask。
-- 全部方法共享相同数值窗口和预测目标。
+文本预处理与编码时间、数量、哈希均需记录。
 
 ---
 
-## 五、必须实现公平性对照
+## 第四阶段：构建 CAISO+NWS 多模态预测数据集
 
-Jena 最终必须包含以下实验：
+### 4.1 数值设置
 
-1. Numerical Only。
-2. Jena + GFS Raw Numerical Forecast。
-3. Jena + GFS Text Mean Fusion。
-4. Jena + Latest Eligible GFS Text。
-5. Jena + Semantic Retrieval。
-6. Jena + Semantic + Temporal Retrieval。
-7. Full PIVOT。
+默认保留现有任务：
 
-额外提供：
+- 数据集：CAISO。
+- 通道数 C=20。
+- Lookback L=360 小时。
+- Horizon H={24,72,168}。
+- 原有 Train/Validation/Test 划分。
+- 每个 Horizon 的所有方法共享相同数值样本、标签和 Mask。
+
+如时间证据要求调整源时间转换，仅在 v3 中调整，不修改原有 N2 数据。
+
+### 4.2 文本检索策略
+
+不能沿用 StockNet 的股票收益率查询。
+
+根据 CAISO 的历史数值构造电力系统查询，包括：
+
+- Demand level。
+- Demand rising/falling trend。
+- Solar generation。
+- Wind generation。
+- Temperature-related load pressure。
+- Weather-sensitive generation。
+- Historical volatility。
+- Relevant regional weather conditions。
+
+查询特征只能使用预测起点之前的数值信息。
+
+天气公告的通道关联不能简单假设为一对一实体关联。
+
+支持：
+
+- 全局天气文本。
+- 区域关联文本。
+- 与具体通道相关的天气文本。
+- 多区域天气公告共同影响某些电力通道。
+
+例如：
+
+Demand 可访问加州多个地区的合法气象公告。
+
+Solar 可检索云量、日照、沿海低云等相关讨论。
+
+Wind 可检索风速、风向和风暴系统相关讨论。
+
+必须将这种关联设计为确定性的通道描述或检索规则，并在文档中清楚说明。
+
+不要为不同方法提供不同时间权限的文本候选集合。
+
+### 4.3 检索与融合
+
+复用已经实现的：
+
+- Patch Encoder。
+- CTSR。
+- STR。
+- MiniLM。
+- Cross-Attention。
+- Gated Residual Fusion。
+
+默认：
+
+- CTSR Top-K=4。
+- STR Top-K=4。
+- Semantic + Temporal Retrieval。
+- Time score weight=0.2。
+
+时间过滤必须发生在文本相似度评分之前。
+
+候选文本窗口默认采用最近 30 天，但应报告窗口内覆盖和实际候选数。
+
+如果 NWS 文本没有覆盖某个预测起点，必须使用文本 Mask，不能删除该数值样本。
+
+文本全缺失时，模型应退化为纯数值表示。
+
+---
+
+## 第五阶段：实验矩阵与公平性
+
+CAISO 主表必须包括：
+
+1. Numerical Naive。
+2. DLinear。
+3. PatchTST-style。
+4. PIVOT Numerical Backbone。
+5. Text Mean Fusion。
+6. Latest Eligible Text。
+7. Semantic Retrieval。
+8. Semantic + Temporal Retrieval。
+9. Full PIVOT。
+
+至少实现以下消融：
 
 - Without CTSR。
 - Without STR。
 - Without Temporal Score。
+- Without Fusion。
 - Random Eligible Text。
+- Shuffled Eligible Text。
 - Text Missing。
-- Top-K 敏感性。
-- 时区选择敏感性。
-- GFS 延迟假设敏感性。
+- Text Top-K=1。
+- Text Top-K=8。
+- NWS availability latency 1h/6h。
+- 时区假设敏感性。
+- CAISO 预测类数值通道的信息权限敏感性。
 
-其中 GFS Raw Numerical 必须使用与文本组完全一致的合法预测值集合。
+默认种子：
 
-不得让文本组使用更晚、更准确或数量更多的 GFS 预测值。
+2024、2025、2026。
 
-特别注意：Open-Meteo Previous Runs 的固定提前量资料与完整的单次 GFS Run 不同，论文必须准确说明外部预测来源。
+当前只需要生成配置和执行 dry-run，不运行正式训练。
 
----
+特别要求：
 
-## 六、自动执行真实数据和代码验收
-
-本轮必须实际完成：
-
-- Jena 时间戳来源分析与时区判定。
-- UTC 时间轴生成。
-- 历史 GFS API 请求。
-- 数据下载、缓存和 Manifest。
-- 数值/文本对齐。
-- GFS 合法可用性过滤。
-- 文本生成与 MiniLM embedding。
-- Jena 多模态 Dataset。
-- GFS 数值基线。
-- 训练器与实验配置修改。
-- 单元测试。
-- 真实样本 forward/backward smoke test。
-- 全部主实验入口 dry-run。
-
-需要明确验证至少三个不同的真实预测起点，包括冬季、夏季和 DST 切换附近。
-
-任何一次 smoke test 都不能使用未来观测构造 GFS 文本。
-
-### 实验执行权限
-
-允许单个真实 batch 的 optimizer step。
-
-禁止启动完整主实验、正式多种子训练和消融训练。
+- 禁止根据测试结果选择时区、公告办公室、文本窗口或 Top-K。
+- 不同方法使用同一数据划分与标签。
+- 缺失文本不能导致测试样本减少。
+- 报告数值-only 与多模态的参数量、训练成本和推理成本。
+- 时区敏感性若样本集合不同，必须在共同合法样本交集上比较。
 
 ---
 
-## 七、最终交付
+## 第六阶段：自动执行完整工程验收
 
-全部新增产物保存在 Stage 2 v2 独立路径。
+本轮 Codex 必须完成：
 
-最终以中文回答：
+1. CAISO 来源溯源。
+2. 原始数值比对。
+3. 时区判定。
+4. UTC 时间轴构建。
+5. NWS 历史公告真实获取。
+6. 公告正文清洗和切分。
+7. MiniLM Embedding 缓存。
+8. 实际合法文本覆盖审计。
+9. CAISO 多模态 Dataset。
+10. CTSR/STR/Fusion 适配。
+11. 所有主表及消融配置。
+12. Pytest。
+13. 真实数值+真实 NWS 文本 smoke test。
+14. 检查点保存与回读。
+15. 所有实验入口 dry-run。
 
-**A. Jena 最可能的时区是什么？**
+真实 Smoke Test 至少包括：
 
-给出证据、三候选比较、置信程度和最终转换规则。
+- 冬季。
+- 夏季。
+- 春季 DST 切换附近。
+- 秋季 DST 切换附近。
+- 有多条合法文本的预测起点。
+- 无合法文本的预测起点。
+- H=24/72/168。
+- 全通道 forward/backward。
 
-**B. 真实 GFS 数据获取结果**
+所有测试必须检查：
 
-给出来源、变量、年份、下载量及实际可用数据数量。
+`text_assumed_available_at <= forecast_origin`
 
-**C. 最终多模态实验设置**
+禁止通过修改断言、使用未来公告或增加没有来源依据的时间戳来让测试通过。
 
-给出 L、H、C、划分、文本生成方式、As-of 规则和关键公平性对照。
+不得把合成文本测试冒充真实 NWS 多模态验收。
 
-**D. 真实数据验收结果**
+---
 
-报告 Train/Val/Test 的样本数、GFS 文本覆盖率、各 Horizon 可用预测比例，以及所有测试的实际运行结果。
+## 第七阶段：交付与停止规则
 
-**E. 完整实验代码**
+本任务不应无限重复数据可行性检查。
 
-列出新增或修改的文件和配置，并证明主实验脚本能够 dry-run。
+按以下顺序执行：
 
-**F. 用户最终手动执行命令**
+1. 一次集中来源核查及有限真实数值比对。
+2. 作出有证据支持的时区决定。
+3. 固定信息权限协议。
+4. 构建完整数据与模型管线。
+5. 一次集中测试和工程验收。
+6. 交付结果。
 
-提供可以直接运行的 Jena 多模态 Pilot、主实验、消融和结果汇总命令。
+如果存在不影响实验基本合法性的历史接收时点不确定性，可以采用明确披露的保守延迟假设继续实现。
 
-不要只给出源代码而不运行验收，也不要只生成时区分析报告而不完成模型管线。
+但如果发现数值来源本身存在无法排除的严重未来信息泄漏，不得通过猜测掩盖；应实现 Benchmark-Compatible 与严格敏感性版本，并明确说明严格版本的限制。
 
-**本轮最终目标：根据最可能且有证据支持的 Jena 时区解释，交付真实历史 GFS 数值与模板文本增强的完整多模态预测实验，并由用户自行启动正式训练。**
+不允许为满足交付目标而编造 NWS 文本、时间或结果。
 
-若时区仍只能条件性确定，保留研究假设、敏感性实验和风险说明，但不要再次因为缺少明确时区字段而直接放弃整个 Jena 多模态实验。
+### 最终文件
+
+至少交付：
+
+`docs/pivot_stage2_v3/caiso_timezone_decision.md`
+
+`docs/pivot_stage2_v3/caiso_source_provenance.md`
+
+`docs/pivot_stage2_v3/data_and_asof_report.md`
+
+`docs/pivot_stage2_v3/model_and_fairness.md`
+
+`docs/pivot_stage2_v3/experiment_protocol.md`
+
+`docs/pivot_stage2_v3/manual_run_guide.md`
+
+以及相应的：
+
+- `pivot_stage2_v3/` 代码。
+- `dataset/PIVOT/stage2_v3/` 数据。
+- `configs/pivot_stage2_v3/` 配置。
+- `artifacts/pivot_stage2/v3/` 验收证据。
+- `scripts/experiments_v3/` 运行入口。
+
+如部分模块能够复用 v1/v2，可以共享代码，不要求复制全部模块，但必须保证实验版本与数据哈希可追溯。
+
+### 最终中文报告
+
+A. CAISO 最可能采用什么时区？证据和置信度如何？
+
+B. 原始 CAISO 数值匹配结果如何？冬季、夏季、DST 的匹配情况分别是什么？
+
+C. 真实 NWS AFD 获取多少条？涉及哪些办公室？各 Split 覆盖率多少？
+
+D. 最终多模态实验的 L/H/C、划分、文本检索与 As-of 规则是什么？
+
+E. 每个 Horizon 的有效窗口数、文本覆盖率和缺失比例是多少？
+
+F. 所有测试、Smoke Test 和 dry-run 的实际执行结果是什么？
+
+G. 主实验和消融总共有多少次独立训练运行？
+
+H. 剩余风险是什么，论文中应该如何准确披露？
+
+I. 给出用户无需再次预处理、可以直接手动执行的完整主实验和消融命令。
+
+**严禁自动启动正式主实验和正式消融训练。**
+
+最终目标是交付可以真正运行的 CAISO+NWS 多模态实验，而不是再次以“数值时间戳未显式标注时区”为理由只保留 Numerical-only 实验。
